@@ -1,10 +1,97 @@
 #include "predictor.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <chrono>
 #include <iostream>
 #include <fstream>
 #include <sstream>
-#include <chrono>
-#include <vector>
 #include <iomanip>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct BenchmarkConfig {
+    double trial_seconds;
+    int trials;
+    std::uint64_t warmup_iterations;
+
+    BenchmarkConfig() : trial_seconds(0.75), trials(7), warmup_iterations(500000) {}
+};
+
+struct BatchResult {
+    double seconds;
+    double checksum;
+};
+
+void print_usage(const char* program) {
+    std::cout << "Usage: " << program << " [options]\n"
+              << "  --trial-seconds N      Minimum target seconds per measured trial (default: 0.75)\n"
+              << "  --trials N             Number of measured trials, at least 3 (default: 7)\n"
+              << "  --warmup-iterations N  Untimed warmup predictions (default: 500000)\n"
+              << "  --help                  Show this help\n";
+}
+
+BenchmarkConfig parse_benchmark_config(int argc, char* argv[]) {
+    BenchmarkConfig config;
+    for (int index = 1; index < argc; ++index) {
+        const std::string option = argv[index];
+        if (option == "--help") {
+            print_usage(argv[0]);
+            std::exit(0);
+        }
+        if (index + 1 >= argc) {
+            throw std::invalid_argument("Missing value for " + option);
+        }
+        const std::string value = argv[++index];
+        if (option == "--trial-seconds") {
+            config.trial_seconds = std::stod(value);
+        } else if (option == "--trials") {
+            config.trials = std::stoi(value);
+        } else if (option == "--warmup-iterations") {
+            config.warmup_iterations = std::stoull(value);
+        } else {
+            throw std::invalid_argument("Unknown option: " + option);
+        }
+    }
+    if (!std::isfinite(config.trial_seconds) || config.trial_seconds <= 0.0) {
+        throw std::invalid_argument("--trial-seconds must be positive");
+    }
+    if (config.trials < 3) {
+        throw std::invalid_argument("--trials must be at least 3");
+    }
+    if (config.warmup_iterations == 0) {
+        throw std::invalid_argument("--warmup-iterations must be positive");
+    }
+    return config;
+}
+
+BatchResult run_prediction_batch(
+    NBAPredictor& predictor,
+    const std::vector<std::vector<double>>& test_cases,
+    std::uint64_t iterations
+) {
+    volatile double checksum = 0.0;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    for (std::uint64_t index = 0; index < iterations; ++index) {
+        checksum += predictor.predict_proba(test_cases[index % test_cases.size()]);
+    }
+    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> duration = end - start;
+    BatchResult result = {duration.count(), static_cast<double>(checksum)};
+    return result;
+}
+
+double median(std::vector<double> values) {
+    std::sort(values.begin(), values.end());
+    const std::size_t middle = values.size() / 2;
+    if (values.size() % 2 == 0) {
+        return (values[middle - 1] + values[middle]) / 2.0;
+    }
+    return values[middle];
+}
 
 // Helper function to parse a CSV line into a vector of doubles
 std::vector<double> parse_csv_line(const std::string& line, int num_features) {
@@ -21,7 +108,16 @@ std::vector<double> parse_csv_line(const std::string& line, int num_features) {
     return values;
 }
 
-int main() {
+int main(int argc, char* argv[]) {
+    BenchmarkConfig benchmark_config;
+    try {
+        benchmark_config = parse_benchmark_config(argc, argv);
+    } catch (const std::exception& error) {
+        std::cerr << "Argument error: " << error.what() << "\n";
+        print_usage(argv[0]);
+        return 2;
+    }
+
     std::cout << "\n";
     std::cout << "====================================================\n";
     std::cout << "       NBA GAME PREDICTION - C++ INFERENCE         \n";
@@ -79,6 +175,10 @@ int main() {
     test_file.close();
     
     std::cout << "Loaded " << test_cases.size() << " test cases\n\n";
+    if (test_cases.empty()) {
+        std::cerr << "No benchmark fixtures were loaded. Exiting." << std::endl;
+        return 1;
+    }
     
     // ====== STEP 3: Validate predictions ======
     std::cout << "====================================================\n";
@@ -120,6 +220,7 @@ int main() {
         std::cout << "✓ All predictions match Python!" << std::endl;
     } else {
         std::cout << "✗ Some predictions don't match - check implementation" << std::endl;
+        return 1;
     }
     
     // ====== STEP 4: Benchmark latency ======
@@ -127,31 +228,81 @@ int main() {
     std::cout << "              BENCHMARKING PERFORMANCE              \n";
     std::cout << "====================================================\n\n";
     
-    const int num_iterations = 100000;
-    
-    std::cout << "Running " << num_iterations << " predictions...\n";
-    
-    auto start = std::chrono::high_resolution_clock::now();
-    
-    // Run predictions many times
-    for (int i = 0; i < num_iterations; i++) {
-        predictor.predict(test_cases[0]);
+    std::cout << "Warmup predictions: " << benchmark_config.warmup_iterations << "\n";
+    std::cout << "Measured trials: " << benchmark_config.trials << "\n";
+    std::cout << "Target minimum trial duration: " << std::fixed << std::setprecision(2)
+              << benchmark_config.trial_seconds << " s\n";
+
+    const BatchResult warmup = run_prediction_batch(
+        predictor, test_cases, benchmark_config.warmup_iterations
+    );
+
+    // Calibrate one shared iteration count. A 10% margin keeps measured trials
+    // above the requested duration despite ordinary scheduler variation.
+    std::uint64_t iterations_per_trial = 1000000;
+    BatchResult calibration = run_prediction_batch(predictor, test_cases, iterations_per_trial);
+    while (calibration.seconds < benchmark_config.trial_seconds * 1.10) {
+        const double multiplier =
+            (benchmark_config.trial_seconds * 1.10) / calibration.seconds;
+        const std::uint64_t next_iterations = static_cast<std::uint64_t>(
+            std::ceil(static_cast<double>(iterations_per_trial) * multiplier)
+        );
+        iterations_per_trial = std::max(iterations_per_trial + 1, next_iterations);
+        calibration = run_prediction_batch(predictor, test_cases, iterations_per_trial);
     }
-    
-    auto end = std::chrono::high_resolution_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-    
-    double avg_latency_us = duration.count() / (double)num_iterations;
-    double avg_latency_ms = avg_latency_us / 1000.0;
-    double throughput = num_iterations / (duration.count() / 1000000.0);
-    
-    std::cout << "\n--- RESULTS ---\n";
-    std::cout << "Total time: " << std::fixed << std::setprecision(2) 
-              << duration.count() / 1000.0 << " ms\n";
-    std::cout << "Average latency: " << std::setprecision(4) 
-              << avg_latency_us << " microseconds (" << avg_latency_ms << " ms)\n";
-    std::cout << "Throughput: " << std::setprecision(0) 
-              << throughput << " predictions/second\n";
+
+    std::cout << "Predictions per measured trial: " << iterations_per_trial << "\n";
+    std::cout << "Calibration duration: " << std::setprecision(3)
+              << calibration.seconds << " s\n\n";
+
+    std::vector<double> throughputs;
+    std::vector<double> latencies_us;
+    double measured_seconds = 0.0;
+    double aggregate_checksum = warmup.checksum + calibration.checksum;
+    for (int trial = 0; trial < benchmark_config.trials; ++trial) {
+        const BatchResult result = run_prediction_batch(predictor, test_cases, iterations_per_trial);
+        const double throughput = static_cast<double>(iterations_per_trial) / result.seconds;
+        const double latency_us = result.seconds * 1000000.0 / iterations_per_trial;
+        throughputs.push_back(throughput);
+        latencies_us.push_back(latency_us);
+        measured_seconds += result.seconds;
+        aggregate_checksum += result.checksum;
+        std::cout << "Trial " << (trial + 1) << ": " << std::setprecision(3)
+                  << result.seconds << " s, " << std::setprecision(0) << throughput
+                  << " predictions/s, " << std::setprecision(4) << latency_us
+                  << " us/prediction, checksum=" << std::setprecision(6)
+                  << result.checksum << "\n";
+    }
+
+    const double median_throughput = median(throughputs);
+    const double median_latency_us = median(latencies_us);
+    const double mean_throughput =
+        std::accumulate(throughputs.begin(), throughputs.end(), 0.0) / throughputs.size();
+    double squared_deviation_sum = 0.0;
+    for (std::size_t index = 0; index < throughputs.size(); ++index) {
+        const double difference = throughputs[index] - mean_throughput;
+        squared_deviation_sum += difference * difference;
+    }
+    const double throughput_cv =
+        std::sqrt(squared_deviation_sum / throughputs.size()) / mean_throughput * 100.0;
+
+    std::cout << "\n--- BENCHMARK SUMMARY ---\n";
+    std::cout << "Median throughput: " << std::setprecision(0)
+              << median_throughput << " predictions/second\n";
+    std::cout << "Median latency: " << std::setprecision(4)
+              << median_latency_us << " microseconds/prediction\n";
+    std::cout << "Throughput min/max: " << std::setprecision(0)
+              << *std::min_element(throughputs.begin(), throughputs.end()) << " / "
+              << *std::max_element(throughputs.begin(), throughputs.end())
+              << " predictions/second\n";
+    std::cout << "Throughput coefficient of variation: " << std::setprecision(2)
+              << throughput_cv << "%\n";
+    std::cout << "Total measured predictions: "
+              << iterations_per_trial * static_cast<std::uint64_t>(benchmark_config.trials) << "\n";
+    std::cout << "Total measured time: " << std::setprecision(3)
+              << measured_seconds << " s\n";
+    std::cout << "Aggregate probability checksum: " << std::setprecision(6)
+              << aggregate_checksum << "\n";
     
     std::cout << "\n====================================================\n";
     std::cout << "                  BENCHMARK COMPLETE                \n";
@@ -174,4 +325,3 @@ std::cout << "            : " << memory_mb << " MB\n";
 
     return 0;
 }
-
