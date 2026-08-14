@@ -1,0 +1,75 @@
+{
+  "date": "2026-08-13",
+  "environment": {
+    "hardware": "Apple M5 MacBook Air",
+    "cpu_cores": 10,
+    "memory_gb": 32,
+    "os": "macOS 26.5.1 (25F80)",
+    "architecture": "arm64",
+    "compiler": "Apple clang 21.0.0 (clang-2100.1.1.101)",
+    "compile_flags": "-std=c++11 -O3 -Wall -Wextra"
+  },
+  "configuration": {
+    "warmup_predictions": 500000,
+    "measured_trials_per_run": 7,
+    "target_seconds_per_trial": 0.75,
+    "calibration_margin": 1.1,
+    "input_fixture_count": 10,
+    "clock": "std::chrono::steady_clock",
+    "checksum_protected": true
+  },
+  "runs": [
+    {
+      "predictions_per_trial": 20616841,
+      "total_measured_predictions": 144317887,
+      "total_measured_seconds": 5.853,
+      "trial_seconds_min": 0.832,
+      "trial_seconds_max": 0.843,
+      "median_throughput_predictions_per_second": 24689381,
+      "median_latency_microseconds": 0.0405,
+      "min_throughput_predictions_per_second": 24465225,
+      "max_throughput_predictions_per_second": 24791936,
+      "throughput_cv_percent": 0.39
+    },
+    {
+      "predictions_per_trial": 20465208,
+      "total_measured_predictions": 143256456,
+      "total_measured_seconds": 5.803,
+      "trial_seconds_min": 0.827,
+      "trial_seconds_max": 0.832,
+      "median_throughput_predictions_per_second": 24691974,
+      "median_latency_microseconds": 0.0405,
+      "min_throughput_predictions_per_second": 24601838,
+      "max_throughput_predictions_per_second": 24754181,
+      "throughput_cv_percent": 0.19
+    },
+    {
+      "predictions_per_trial": 20281097,
+      "total_measured_predictions": 141967679,
+      "total_measured_seconds": 5.745,
+      "trial_seconds_min": 0.819,
+      "trial_seconds_max": 0.823,
+      "median_throughput_predictions_per_second": 24717289,
+      "median_latency_microseconds": 0.0405,
+      "min_throughput_predictions_per_second": 24639343,
+      "max_throughput_predictions_per_second": 24758032,
+      "throughput_cv_percent": 0.15
+    },
+    {
+      "predictions_per_trial": 20564882,
+      "total_measured_predictions": 143954174,
+      "total_measured_seconds": 5.814,
+      "trial_seconds_min": 0.829,
+      "trial_seconds_max": 0.832,
+      "median_throughput_predictions_per_second": 24765223,
+      "median_latency_microseconds": 0.0404,
+      "min_throughput_predictions_per_second": 24714009,
+      "max_throughput_predictions_per_second": 24801338,
+      "throughput_cv_percent": 0.12
+    }
+  ],
+  "median_of_run_medians_predictions_per_second": 24704631.5,
+  "rounded_reportable_throughput_predictions_per_second": 24700000,
+  "parity_cases_passed": 10,
+  "parity_cases_total": 10
+}

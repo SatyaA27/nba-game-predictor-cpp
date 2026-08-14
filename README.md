@@ -1,119 +1,85 @@
 # NBA Game Prediction System
 
-A machine learning system that predicts NBA game outcomes with 65% accuracy, featuring a high-performance C++ inference engine achieving **13,000x speedup** over Python.
+An NBA home-win prediction project with a leakage-safe, season-by-season
+evaluation pipeline and a small C++ logistic-regression inference runtime.
 
+## Verified Time-Aware Result
 
-## Overview
+The checked-in walk-forward evaluation trains a standardized logistic-regression
+model on completed prior seasons and evaluates the next season. Across seasons
+ending in 2019, 2020, 2021, and 2022, weighted by games, it reports:
 
-This project demonstrates end-to-end ML engineering:
-- **Data Engineering:** Processed 25,145 games with feature engineering
-- **Model Development:** Trained Logistic Regression achieving 65.27% accuracy
-- **Production Optimization:** Implemented C++ inference with <1 μs  latency
-- **Performance Engineering:** Achieved ~13,000x speedup vs Python baseline
+| Metric | Result |
+| --- | ---: |
+| Accuracy | 63.62% |
+| Always-home baseline accuracy | 55.86% |
+| Brier score | 0.2226 |
+| Log loss | 0.6360 |
+| 10-bin expected calibration error | 3.56% |
 
+See [RESULTS.md](RESULTS.md) for fold boundaries, methodology, and limitations.
+The machine-readable source of truth is
+[`results/walk_forward_logistic_regression.json`](results/walk_forward_logistic_regression.json).
 
-## Results
+## Leakage-Safe Evaluation
 
-### Model Performance
-- **Accuracy:** 65.27% (vs 58.77% baseline)
-- **Features:** 48 engineered features
-- **Data:** NBA regular season games (2002-2024)
+`Python/src/nba_predictor/features.py` emits each feature row before updating
+either team's season record, rolling ten-game statistics, or rest state with the
+game being predicted. The evaluator uses only regular-season games from
+`data/game.csv`, derives the season-ending year from the dataset's stable
+`season_id` (`2YYYY` becomes `YYYY+1`), and validates each ID against its game
+date. The 2019--20 season explicitly includes the July/August 2020 bubble, while
+December 2020 begins the next season. Evaluation starts at the season ending in
+2002 and never trains on a game dated on or after a fold's test period.
 
-### Inference Performance
+Run the evaluation:
 
-| Metric         | Python (sklearn) | C++ (Optimized) | Improvement        |
-|----------------|------------------|-----------------|--------------------|
-| **Latency**    | 1675.78 μs       | 0.13 μs         | **12,890x faster** |
-| **Throughput** | 587 pred/s       | 7.5M pred/s     | **12,500x faster** |
-| **Memory**     | 4.68 KB          | 1.90 KB         | **2.5x reduction** |
-
-
-## Tech Stack
-
-**Python:**
-- pandas, numpy (data processing)
-- scikit-learn (ML models)
-- matplotlib (visualization)
-
-**C++:**
-- Standard Library (STL)
-- C++11 features
-- Optimized compilation (`-O3`)
-
-
-## Key Features
-
-### Feature Engineering
-- **Rolling Averages:** 10-game rolling averages for all stats
-- **Cumulative Records:** Season win/loss tracking
-- **Rest Analysis:** Days of rest, back-to-back game indicators
-- **Temporal Validation:** Prevented data leakage with strict chronological splits
-
-### C++ Optimization
-- **Manual Implementation:** Logistic regression from scratch
-- **Memory Efficient:** Pre-allocated vectors, minimal overhead
-- **Compiler Optimization:** `-O3` flag for maximum performance
-- **Validation:** 10/10 test cases match Python exactly
-
-
-## Project Structure
-
-python/          # ML training pipeline
-cpp/             # High-performance inference engine
-screenshots/     # Performance benchmarks
-RESULTS.md       # Detailed performance analysis
-
-
-
-##  Quick Start
-
-### Python Training
 ```bash
-cd python
-pip install -r requirements.txt
-jupyter notebook model_training.ipynb
+uv run --extra dev python Python/scripts/evaluate_walk_forward.py
 ```
 
-### C++ Inference
+Run the safety tests:
+
 ```bash
-cd cpp
-g++ -std=c++11 -O3 -Wall -o nba_predictor main.cpp predictor.cpp
-./nba_predictor
+uv run --extra dev pytest -q
 ```
 
-## Future Improvements
+## C++ Inference Runtime
 
-- Multi-threading to support high-throughput batch predictions
-- Explicit SIMD optimization (AVX / NEON) for faster inference
-- REST API deployment for real-time prediction serving
+`CPP_Predictor/` loads a previously exported logistic-regression model and
+scaler, validates ten fixture predictions against their Python-exported values,
+and measures in-process inference. On an Apple M5 MacBook Air, four independent
+default runs produced a median-of-medians of 24.705M predictions/s (about 0.0405
+microseconds/prediction); within-run throughput CV was 0.12--0.39%.
 
-## Future Model Expansions
+The default benchmark performs 500,000 warmup predictions, calibrates enough
+work for at least 0.75 seconds per trial, and reports the median of seven trials
+plus min/max throughput and dispersion. It cycles through all fixtures and
+consumes every probability in a volatile checksum so the compiler cannot remove
+the work. Full methodology and limitations are in
+[`CPP_Predictor/BENCHMARK.md`](CPP_Predictor/BENCHMARK.md), with structured
+results in [`results/cpp_benchmark_apple_m5.json`](results/cpp_benchmark_apple_m5.json).
 
-- Integration of player-level and lineup-based statistics
-- Temporal features (recent form, fatigue, rest days)
+```bash
+make -C CPP_Predictor clean all
+(cd CPP_Predictor && ./nba_predictor)
+```
 
-## Platform Expansion
+The current C++ model artifacts were produced by the original notebook's random
+stratified-split workflow. They are useful for runtime parity only; they are not
+the model used for the walk-forward performance result above. Re-exporting the
+time-aware model into the C++ artifact format is a separate deployment task.
+The benchmark is an in-process single-thread microbenchmark and excludes model
+loading, feature construction, file I/O, and service overhead.
 
-- ARM deployment (e.g., Raspberry Pi) for lightweight, low-power inference
+## Repository Layout
 
-
-## License
-
-MIT License
-
-
-
-## Author
-
-**Satya Srinivas Anandh**
-- GitHub: [@SatyaA27](https://github.com/SatyaA27)
-- LinkedIn: [Satya Srinivas Anandh](https://www.linkedin.com/in/satya-srinivas-anandh-60a6392ab/)
-- Email: satyasrinivasanandh@gmail.com
-
-
-
-## Acknowledgments
-
-- NBA stats data from Kaggle by Wyatt Walsh: https://www.kaggle.com/datasets/wyattowalsh/basketball
-
-
+```text
+data/game.csv                         Raw NBA game log
+Python/src/nba_predictor/             Pre-game features and evaluation logic
+Python/scripts/evaluate_walk_forward.py
+Python/tests/                         Leakage and fold-boundary tests
+results/                              Versioned evaluation artifact
+CPP_Predictor/                        C++11 inference runtime and fixtures
+Python/jupyter notebook/              Original exploratory notebook
+```

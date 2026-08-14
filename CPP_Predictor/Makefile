@@ -1,11 +1,13 @@
 CXX = g++
-CXXFLAGS = -std=c++11 -O3 -Wall
+CXXFLAGS = -std=c++11 -O3 -Wall -Wextra
 TARGET = nba_predictor
+SOURCES = src/main.cpp src/predictor.cpp
+HEADERS = src/predictor.h
 
 all: $(TARGET)
 
-$(TARGET): main.cpp predictor.cpp predictor.h
-	$(CXX) $(CXXFLAGS) -o $(TARGET) main.cpp predictor.cpp
+$(TARGET): $(SOURCES) $(HEADERS)
+	$(CXX) $(CXXFLAGS) -o $(TARGET) $(SOURCES)
 
 clean:
 	rm -f $(TARGET) $(TARGET).exe
